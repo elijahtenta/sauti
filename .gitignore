@@ -1,0 +1,13 @@
+# local environment
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+
+# never commit voice recordings or generated clips
+*.wav
+*.m4a
+*.mp3
+*.aiff
+voices/
+outputs/

@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sauti</title>
+<link rel="icon" type="image/svg+xml" href="/logo.svg">
+<style>
+  :root {
+    --bg: #f6f5f2; --panel: #ffffff; --text: #1c1b19; --muted: #6b6860;
+    --line: #dedbd3; --accent: #1f6f5c; --accent-text: #ffffff; --warn: #a33a2a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614; --panel: #1f1f1c; --text: #eceae4; --muted: #9a968c;
+      --line: #33322e; --accent: #4fb89c; --accent-text: #10100f; --warn: #e58a78;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand img { width: 44px; height: 44px; display: block; }
+  h1 { font-size: 26px; margin: 0; letter-spacing: -0.01em; }
+  h2 { font-size: 17px; margin: 0 0 12px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px; margin-bottom: 18px; }
+  p { margin: 0 0 12px; }
+  .muted { color: var(--muted); font-size: 14px; }
+  textarea, input[type=text], select {
+    width: 100%; font: inherit; color: inherit; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  }
+  textarea { min-height: 130px; resize: vertical; }
+  button {
+    font: inherit; font-weight: 600; border-radius: 10px; padding: 9px 16px; cursor: pointer;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button.small { padding: 4px 10px; font-size: 13px; font-weight: 500; }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
+  .grow { flex: 1; min-width: 160px; }
+  .script { background: var(--bg); border-left: 3px solid var(--accent); border-radius: 6px; padding: 12px 14px; margin: 10px 0; }
+  .sliders { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-top: 14px; }
+  .sliders label { font-size: 14px; display: block; }
+  .sliders input { width: 100%; accent-color: var(--accent); }
+  .sliders span { color: var(--muted); float: right; font-variant-numeric: tabular-nums; }
+  ul.list { list-style: none; margin: 10px 0 0; padding: 0; }
+  ul.list li { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+  ul.list li .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  audio { width: 100%; margin-top: 12px; }
+  #status { min-height: 22px; margin-top: 10px; font-size: 14px; color: var(--muted); }
+  #status.error, #recStatus.error { color: var(--warn); }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--warn); margin-right: 6px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand"><img src="/logo.svg" alt=""><h1>Sauti</h1></div>
+    <button class="small" id="quit" title="Stop the app and free its memory">Quit</button>
+  </header>
+
+  <section>
+    <h2>Say something</h2>
+    <textarea id="text" placeholder="Type what you want to hear in your voice."></textarea>
+    <div class="row">
+      <select id="voice" class="grow" aria-label="Voice style"></select>
+      <button class="primary" id="speak">Speak</button>
+    </div>
+    <div class="sliders">
+      <label>Expressiveness <span id="vExpr"></span>
+        <input type="range" id="expressiveness" min="0" max="1" step="0.05"></label>
+      <label>Pacing <span id="vPace"></span>
+        <input type="range" id="pacing" min="0.1" max="1" step="0.05"></label>
+      <label>Variation <span id="vVar"></span>
+        <input type="range" id="variation" min="0.3" max="1.2" step="0.05"></label>
+    </div>
+    <p class="muted" style="margin-top:10px">Higher expressiveness sounds more animated. Lower pacing sounds slower and more deliberate. Speak again for a different take.</p>
+    <div id="status"></div>
+    <audio id="player" controls hidden></audio>
+    <ul class="list" id="outputs"></ul>
+    <p class="muted" id="clipsNote" style="margin-top:14px"></p>
+    <label class="muted" style="display:block">
+      <input type="checkbox" id="phoneCopy">
+      Also save each clip to iCloud Drive, in a Sauti folder, so it shows up in the Files app on my iPhone
+    </label>
+    <p class="muted" style="margin-top:8px">Without iCloud: press Show in Finder, then right-click the clip and choose Share, AirDrop.</p>
+  </section>
+
+  <section>
+    <h2>Your voice</h2>
+    <p class="muted">The clone copies how you sound in the recording, tone and energy included. Record one style for each way you want to sound, such as normal, calm or hyped.</p>
+    <ul class="list" id="voices"></ul>
+
+    <h2 style="margin-top:22px">Add a recording</h2>
+    <p class="muted">Sit somewhere quiet, hold the mic about a hand away, and read this the way you want the voice to sound. Aim for 10 to 15 seconds.</p>
+    <div class="script" id="script">I'm recording this so my computer can learn how I sound. I talk at my own pace, in my own tone, the way I would with a friend. Whatever I type after this should come out sounding just like me.</div>
+    <div class="row">
+      <input type="text" id="voiceName" class="grow" placeholder="Style name, such as Normal" value="Normal">
+      <button id="record">Record</button>
+      <button id="save" class="primary" disabled>Save</button>
+    </div>
+    <div class="row">
+      <span class="muted">Or use a recording you already have:</span>
+      <input type="file" id="upload" accept="audio/*">
+    </div>
+    <div id="recStatus" class="muted" style="margin-top:10px"></div>
+    <audio id="preview" controls hidden></audio>
+  </section>
+
+  <p class="muted" id="folder"></p>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state = null, pendingWav = null, recorder = null, recStart = 0, recTimer = null;
+
+async function api(path, options = {}) {
+  options.headers = Object.assign({ "X-Sauti": "1" }, options.headers || {});
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "Something went wrong.");
+  return data;
+}
+
+function setStatus(el, message, isError) {
+  el.textContent = message || "";
+  el.classList.toggle("error", !!isError);
+}
+
+function render(newState) {
+  state = newState;
+  const chosen = $("voice").value;
+  $("voice").innerHTML = "";
+  state.voices.forEach((v) => {
+    const option = document.createElement("option");
+    option.value = v.id; option.textContent = v.name;
+    $("voice").appendChild(option);
+  });
+  if (state.voices.some((v) => v.id === chosen)) $("voice").value = chosen;
+  else if (state.voices.length) $("voice").value = state.voices[state.voices.length - 1].id;
+  $("speak").disabled = !state.voices.length;
+  if (!state.voices.length) setStatus($("status"), "Add a recording of your voice below to get started.");
+
+  $("voices").innerHTML = "";
+  state.voices.forEach((v) => {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "name"; name.textContent = v.name + (v.seconds ? "  (" + v.seconds + "s)" : "");
+    const play = document.createElement("button");
+    play.className = "small"; play.textContent = "Play";
+    play.onclick = () => new Audio("/voices/" + v.id).play();
+    const remove = document.createElement("button");
+    remove.className = "small"; remove.textContent = "Delete";
+    remove.onclick = async () => {
+      if (!confirm('Delete the "' + v.name + '" recording?')) return;
+      render(await api("/api/voices/delete", { method: "POST", body: JSON.stringify({ id: v.id }) }));
+    };
+    li.append(name, play, remove);
+    $("voices").appendChild(li);
+  });
+
+  $("outputs").innerHTML = "";
+  state.outputs.forEach((o) => {
+    const li = document.createElement("li");
+    const name = document.createElement("span");
+    name.className = "name"; name.textContent = o.text || o.file; name.title = o.text || o.file;
+    const play = document.createElement("button");
+    play.className = "small"; play.textContent = "Play";
+    play.onclick = () => playOutput(o.file);
+    const finder = document.createElement("button");
+    finder.className = "small"; finder.textContent = "Show in Finder";
+    finder.onclick = async () => {
+      try { await api("/api/reveal", { method: "POST", body: JSON.stringify({ file: o.m4a || o.file }) }); }
+      catch (error) { setStatus($("status"), error.message, true); }
+    };
+    li.append(name, play, finder);
+    for (const [file, label] of [[o.m4a, "M4A"], [o.file, "WAV"]]) {
+      if (!file) continue;
+      const save = document.createElement("a");
+      save.href = "/outputs/" + file; save.download = file; save.textContent = label;
+      save.className = "muted";
+      li.append(save);
+    }
+    $("outputs").appendChild(li);
+  });
+
+  for (const [id, label] of [["expressiveness", "vExpr"], ["pacing", "vPace"], ["variation", "vVar"]]) {
+    if (document.activeElement !== $(id)) $(id).value = state.settings[id];
+    $(label).textContent = Number($(id).value).toFixed(2);
+  }
+  $("clipsNote").textContent = "Every clip is saved on this Mac in " + state.clips_folder + ".";
+  $("phoneCopy").checked = !!state.settings.phone_copy;
+  $("phoneCopy").disabled = !state.icloud_ready && !state.settings.phone_copy;
+  $("folder").textContent = "Everything stays on this Mac, in " + state.folder + ".";
+}
+
+function playOutput(file) {
+  const player = $("player");
+  player.hidden = false; player.src = "/outputs/" + file; player.play();
+}
+
+["expressiveness", "pacing", "variation"].forEach((id) => {
+  $(id).addEventListener("input", () => {
+    $({ expressiveness: "vExpr", pacing: "vPace", variation: "vVar" }[id]).textContent = Number($(id).value).toFixed(2);
+  });
+  $(id).addEventListener("change", async () => {
+    render(await api("/api/settings", { method: "POST", body: JSON.stringify({ [id]: Number($(id).value) }) }));
+  });
+});
+
+$("phoneCopy").addEventListener("change", async () => {
+  render(await api("/api/settings", { method: "POST", body: JSON.stringify({ phone_copy: $("phoneCopy").checked }) }));
+});
+
+$("speak").onclick = async () => {
+  const text = $("text").value.trim();
+  if (!text) { setStatus($("status"), "Type some text first.", true); return; }
+  $("speak").disabled = true;
+  setStatus($("status"), "Working on it. The first time loads the model, which takes longer.");
+  const poll = setInterval(async () => {
+    try {
+      const s = await api("/api/state");
+      if (s.progress.busy && s.progress.total > 1)
+        setStatus($("status"), "Speaking part " + (s.progress.done + 1) + " of " + s.progress.total + ".");
+    } catch (e) {}
+  }, 1500);
+  try {
+    const result = await api("/api/speak", { method: "POST", body: JSON.stringify({ text, voice: $("voice").value }) });
+    render(result);
+    const saved = result.saved || {};
+    setStatus($("status"), saved.note ? "Saved on this Mac. " + saved.note
+      : saved.phone ? "Saved on this Mac and in iCloud Drive for your phone." : "Saved on this Mac.", !!saved.note);
+    playOutput(result.file);
+  } catch (error) {
+    setStatus($("status"), error.message, true);
+  } finally {
+    clearInterval(poll); $("speak").disabled = !state.voices.length;
+  }
+};
+
+$("text").addEventListener("keydown", (event) => {
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") $("speak").click();
+});
+
+// ----- recording: capture the mic, then convert to a plain WAV in the browser -----
+function toWav(buffer) {
+  const length = buffer.length, rate = buffer.sampleRate, mono = new Float32Array(length);
+  for (let c = 0; c < buffer.numberOfChannels; c++) {
+    const data = buffer.getChannelData(c);
+    for (let i = 0; i < length; i++) mono[i] += data[i] / buffer.numberOfChannels;
+  }
+  const view = new DataView(new ArrayBuffer(44 + length * 2));
+  const write = (offset, text) => { for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i)); };
+  write(0, "RIFF"); view.setUint32(4, 36 + length * 2, true); write(8, "WAVE"); write(12, "fmt ");
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true); write(36, "data"); view.setUint32(40, length * 2, true);
+  for (let i = 0; i < length; i++) {
+    const s = Math.max(-1, Math.min(1, mono[i]));
+    view.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  return new Blob([view], { type: "audio/wav" });
+}
+
+async function useAudio(blob, usedScript) {
+  try {
+    const context = new (window.AudioContext || window.webkitAudioContext)();
+    const buffer = await context.decodeAudioData(await blob.arrayBuffer());
+    context.close();
+    pendingWav = { blob: toWav(buffer), usedScript };
+    $("preview").hidden = false; $("preview").src = URL.createObjectURL(pendingWav.blob);
+    $("save").disabled = false;
+    const seconds = buffer.duration.toFixed(1);
+    setStatus($("recStatus"), seconds + " seconds. Listen back, then Save. " +
+      (buffer.duration < 8 ? "A bit longer, 10 to 15 seconds, will clone better." : ""));
+  } catch (error) {
+    setStatus($("recStatus"), "This browser could not read that audio. Try a WAV, MP3 or M4A file.", true);
+  }
+}
+
+$("record").onclick = async () => {
+  if (recorder) { recorder.stop(); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch (error) {
+    setStatus($("recStatus"), "The browser was not allowed to use the microphone. Allow it for this page and try again.", true);
+    return;
+  }
+  const chunks = [];
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = (event) => chunks.push(event.data);
+  recorder.onstop = () => {
+    stream.getTracks().forEach((track) => track.stop());
+    clearInterval(recTimer); $("record").textContent = "Record again";
+    const type = recorder.mimeType; recorder = null;
+    useAudio(new Blob(chunks, { type }), true);
+  };
+  recorder.start(); recStart = Date.now();
+  $("record").textContent = "Stop"; $("save").disabled = true;
+  recTimer = setInterval(() => {
+    const seconds = Math.floor((Date.now() - recStart) / 1000);
+    $("recStatus").classList.remove("error");
+    $("recStatus").innerHTML = '<span class="dot"></span>Recording, ' + seconds + " seconds";
+    if (seconds >= 45) recorder.stop();
+  }, 250);
+};
+
+$("upload").onchange = () => { if ($("upload").files[0]) useAudio($("upload").files[0], false); };
+
+$("save").onclick = async () => {
+  if (!pendingWav) return;
+  const name = $("voiceName").value.trim() || "Normal";
+  const transcript = pendingWav.usedScript ? $("script").textContent : "";
+  try {
+    render(await api("/api/voices?name=" + encodeURIComponent(name) + "&transcript=" + encodeURIComponent(transcript),
+      { method: "POST", headers: { "Content-Type": "audio/wav" }, body: pendingWav.blob }));
+    setStatus($("recStatus"), 'Saved "' + name + '". Type something above and press Speak.');
+    setStatus($("status"), "");
+    pendingWav = null; $("save").disabled = true; $("upload").value = "";
+  } catch (error) { setStatus($("recStatus"), error.message, true); }
+};
+
+$("quit").onclick = async () => {
+  try { await api("/api/quit", { method: "POST", body: "{}" }); } catch (e) {}
+  document.querySelector("main").innerHTML = "<h1>Sauti</h1><p>The app has stopped. Open Sauti again when you need it.</p>";
+};
+
+async function start(attempt = 0) {
+  try { render(await api("/api/state")); }
+  catch (error) {
+    if (attempt < 40) setTimeout(() => start(attempt + 1), 500);
+    else setStatus($("status"), "The app is not running. Open Sauti again.", true);
+  }
+}
+start();
+</script>
+</body>
+</html>
