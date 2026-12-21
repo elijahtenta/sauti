@@ -4,7 +4,7 @@
     sauti "Text" --style calm        use a specific recorded style
     sauti "Text" --out intro.m4a     save to a file you choose (.wav or .m4a)
     echo "Text" | sauti -            read the text from a pipe
-    sauti app                        open the app in your browser
+    sauti app                        open Sauti in its own window
     sauti add normal take.wav        add a recording you already have
     sauti styles                     list your recorded styles
 """
@@ -44,8 +44,11 @@ def main(argv=None):
         return 0
 
     if argv[0] == "app":
-        _open_app()
-        return 0
+        if "--browser" in argv[1:]:          # old way, kept for troubleshooting
+            _open_app()
+            return 0
+        from . import window
+        return window.run()
 
     if argv[0] == "styles":
         voices = store.list_voices()

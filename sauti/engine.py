@@ -6,6 +6,7 @@ leaves the Mac: the model is downloaded once, then everything runs offline.
 
 import math
 import os
+import queue
 import re
 import threading
 from array import array
@@ -106,7 +107,35 @@ class ChatterboxEngine:
 
 _engine = None
 last_saved = {}                       # what happened to the newest clip (M4A, phone copy)
-_engine_lock = threading.Lock()       # one generation at a time
+_jobs = queue.Queue()
+_worker = None
+_worker_lock = threading.Lock()
+
+
+def _work():
+    while True:
+        job, box, done = _jobs.get()
+        try:
+            box["value"] = job()
+        except BaseException as err:      # hand every failure back to the caller
+            box["error"] = err
+        finally:
+            done.set()
+
+
+def _on_voice_thread(job):
+    """Run `job` on the one thread that owns the model, one job at a time, and return its result."""
+    global _worker
+    with _worker_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = threading.Thread(target=_work, daemon=True, name="sauti-voice")
+            _worker.start()
+    box, done = {}, threading.Event()
+    _jobs.put((job, box, done))
+    done.wait()
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def get_engine(settings: dict):
@@ -131,16 +160,18 @@ def speak(text: str, voice_id: str, overrides: dict = None, out_path: Path = Non
         if key in settings and value is not None:
             settings[key] = type(store.DEFAULT_SETTINGS[key])(value)
 
-    with _engine_lock:
+    def generate():
         engine = get_engine(settings)
-        pcm = bytearray()
+        audio = bytearray()
         for index, chunk in enumerate(chunks):
             if on_progress:
                 on_progress(index, len(chunks))
-            pcm += engine.speak_chunk(chunk, ref_path, settings)
+            audio += engine.speak_chunk(chunk, ref_path, settings)
             if index < len(chunks) - 1:
-                pcm += b"\x00\x00" * int(engine.sample_rate * PAUSE_SECONDS)
-        rate = engine.sample_rate
+                audio += b"\x00\x00" * int(engine.sample_rate * PAUSE_SECONDS)
+        return audio, engine.sample_rate
+
+    pcm, rate = _on_voice_thread(generate)
     if not pcm:
         raise RuntimeError("The model returned no audio. Try again or shorten the text.")
     if out_path:

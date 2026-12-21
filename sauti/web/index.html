@@ -55,6 +55,10 @@
   audio { width: 100%; margin-top: 12px; }
   #status { min-height: 22px; margin-top: 10px; font-size: 14px; color: var(--muted); }
   #status.error, #recStatus.error { color: var(--warn); }
+  .callout { border: 1px solid var(--accent); border-radius: 10px; padding: 12px 14px; margin-bottom: 14px;
+             display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .callout[hidden] { display: none; }
+  .flash { outline: 3px solid var(--accent); outline-offset: 3px; transition: outline-color 1.2s; }
   .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--warn); margin-right: 6px; }
 </style>
 </head>
@@ -65,8 +69,12 @@
     <button class="small" id="quit" title="Stop the app and free its memory">Quit</button>
   </header>
 
-  <section>
+  <section id="sayArea">
     <h2>Say something</h2>
+    <div class="callout" id="needVoice" hidden>
+      <span><strong>Record your voice first.</strong> Sauti needs one short recording of you before it can speak.</span>
+      <button class="primary small" id="goRecord">Record my voice</button>
+    </div>
     <textarea id="text" placeholder="Type what you want to hear in your voice."></textarea>
     <div class="row">
       <select id="voice" class="grow" aria-label="Voice style"></select>
@@ -97,7 +105,7 @@
     <p class="muted">The clone copies how you sound in the recording, tone and energy included. Record one style for each way you want to sound, such as normal, calm or hyped.</p>
     <ul class="list" id="voices"></ul>
 
-    <h2 style="margin-top:22px">Add a recording</h2>
+    <h2 style="margin-top:22px" id="recordArea">Add a recording</h2>
     <p class="muted">Sit somewhere quiet, hold the mic about a hand away, and read this the way you want the voice to sound. Aim for 10 to 15 seconds.</p>
     <div class="script" id="script">I'm recording this so my computer can learn how I sound. I talk at my own pace, in my own tone, the way I would with a friend. Whatever I type after this should come out sounding just like me.</div>
     <div class="row">
@@ -118,7 +126,7 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-let state = null, pendingWav = null, recorder = null, recStart = 0, recTimer = null;
+let state = null, pendingWav = null, recStart = 0, recTimer = null;
 
 async function api(path, options = {}) {
   options.headers = Object.assign({ "X-Sauti": "1" }, options.headers || {});
@@ -144,8 +152,7 @@ function render(newState) {
   });
   if (state.voices.some((v) => v.id === chosen)) $("voice").value = chosen;
   else if (state.voices.length) $("voice").value = state.voices[state.voices.length - 1].id;
-  $("speak").disabled = !state.voices.length;
-  if (!state.voices.length) setStatus($("status"), "Add a recording of your voice below to get started.");
+  $("needVoice").hidden = state.voices.length > 0;
 
   $("voices").innerHTML = "";
   state.voices.forEach((v) => {
@@ -194,6 +201,7 @@ function render(newState) {
     if (document.activeElement !== $(id)) $(id).value = state.settings[id];
     $(label).textContent = Number($(id).value).toFixed(2);
   }
+  $("quit").hidden = !!state.window;          // in its own window, closing the window quits
   $("clipsNote").textContent = "Every clip is saved on this Mac in " + state.clips_folder + ".";
   $("phoneCopy").checked = !!state.settings.phone_copy;
   $("phoneCopy").disabled = !state.icloud_ready && !state.settings.phone_copy;
@@ -218,7 +226,21 @@ $("phoneCopy").addEventListener("change", async () => {
   render(await api("/api/settings", { method: "POST", body: JSON.stringify({ phone_copy: $("phoneCopy").checked }) }));
 });
 
+function goRecord() {
+  const area = $("recordArea");
+  area.scrollIntoView({ behavior: "smooth", block: "start" });
+  area.classList.add("flash");
+  setTimeout(() => area.classList.remove("flash"), 2500);
+  setStatus($("recStatus"), "Press Record, read the script out loud, press Stop, then Save.");
+}
+$("goRecord").onclick = goRecord;
+
 $("speak").onclick = async () => {
+  if (!state || !state.voices.length) {
+    setStatus($("status"), "Record your voice first. The recording part is just below.", true);
+    goRecord();
+    return;
+  }
   const text = $("text").value.trim();
   if (!text) { setStatus($("status"), "Type some text first.", true); return; }
   $("speak").disabled = true;
@@ -240,7 +262,7 @@ $("speak").onclick = async () => {
   } catch (error) {
     setStatus($("status"), error.message, true);
   } finally {
-    clearInterval(poll); $("speak").disabled = !state.voices.length;
+    clearInterval(poll); $("speak").disabled = false;
   }
 };
 
@@ -248,7 +270,7 @@ $("text").addEventListener("keydown", (event) => {
   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") $("speak").click();
 });
 
-// ----- recording: capture the mic, then convert to a plain WAV in the browser -----
+// ----- a recording you already have: convert it to a plain WAV before saving -----
 function toWav(buffer) {
   const length = buffer.length, rate = buffer.sampleRate, mono = new Float32Array(length);
   for (let c = 0; c < buffer.numberOfChannels; c++) {
@@ -280,35 +302,36 @@ async function useAudio(blob, usedScript) {
     setStatus($("recStatus"), seconds + " seconds. Listen back, then Save. " +
       (buffer.duration < 8 ? "A bit longer, 10 to 15 seconds, will clone better." : ""));
   } catch (error) {
-    setStatus($("recStatus"), "This browser could not read that audio. Try a WAV, MP3 or M4A file.", true);
+    setStatus($("recStatus"), "Sauti could not read that audio. Try a WAV, MP3 or M4A file.", true);
   }
 }
 
-$("record").onclick = async () => {
-  if (recorder) { recorder.stop(); return; }
-  let stream;
+let recording = false;
+
+async function stopRecording() {
+  clearInterval(recTimer); recording = false; $("record").textContent = "Record again";
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
-  } catch (error) {
-    setStatus($("recStatus"), "The browser was not allowed to use the microphone. Allow it for this page and try again.", true);
-    return;
-  }
-  const chunks = [];
-  recorder = new MediaRecorder(stream);
-  recorder.ondataavailable = (event) => chunks.push(event.data);
-  recorder.onstop = () => {
-    stream.getTracks().forEach((track) => track.stop());
-    clearInterval(recTimer); $("record").textContent = "Record again";
-    const type = recorder.mimeType; recorder = null;
-    useAudio(new Blob(chunks, { type }), true);
-  };
-  recorder.start(); recStart = Date.now();
-  $("record").textContent = "Stop"; $("save").disabled = true;
+    const take = await api("/api/record/stop", { method: "POST", body: "{}" });
+    pendingWav = { recorded: true, usedScript: true };
+    $("preview").hidden = false; $("preview").src = "/api/record/preview?t=" + Date.now();
+    $("save").disabled = false;
+    setStatus($("recStatus"), take.seconds + " seconds. Listen back, then Save. " +
+      (take.seconds < 8 ? "A bit longer, 10 to 15 seconds, will clone better." : ""));
+  } catch (error) { setStatus($("recStatus"), error.message, true); }
+}
+
+// The Mac records the microphone itself, so no browser is needed.
+$("record").onclick = async () => {
+  if (recording) { stopRecording(); return; }
+  try { await api("/api/record/start", { method: "POST", body: "{}" }); }
+  catch (error) { setStatus($("recStatus"), error.message, true); return; }
+  recording = true; recStart = Date.now();
+  $("record").textContent = "Stop"; $("save").disabled = true; $("preview").hidden = true;
   recTimer = setInterval(() => {
     const seconds = Math.floor((Date.now() - recStart) / 1000);
     $("recStatus").classList.remove("error");
     $("recStatus").innerHTML = '<span class="dot"></span>Recording, ' + seconds + " seconds";
-    if (seconds >= 45) recorder.stop();
+    if (seconds >= 45) stopRecording();
   }, 250);
 };
 
@@ -319,11 +342,16 @@ $("save").onclick = async () => {
   const name = $("voiceName").value.trim() || "Normal";
   const transcript = pendingWav.usedScript ? $("script").textContent : "";
   try {
-    render(await api("/api/voices?name=" + encodeURIComponent(name) + "&transcript=" + encodeURIComponent(transcript),
-      { method: "POST", headers: { "Content-Type": "audio/wav" }, body: pendingWav.blob }));
+    const query = "?name=" + encodeURIComponent(name) + "&transcript=" + encodeURIComponent(transcript);
+    render(pendingWav.recorded
+      ? await api("/api/voices/from-recording" + query, { method: "POST", body: "{}" })
+      : await api("/api/voices" + query, { method: "POST", headers: { "Content-Type": "audio/wav" }, body: pendingWav.blob }));
     setStatus($("recStatus"), 'Saved "' + name + '". Type something above and press Speak.');
-    setStatus($("status"), "");
+    setStatus($("status"), 'Your "' + name + '" voice is saved. Type something and press Speak.');
     pendingWav = null; $("save").disabled = true; $("upload").value = "";
+    $("preview").hidden = true;
+    $("sayArea").scrollIntoView({ behavior: "smooth", block: "start" });
+    $("text").focus();
   } catch (error) { setStatus($("recStatus"), error.message, true); }
 };
 

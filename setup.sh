@@ -3,10 +3,10 @@
 #
 # What it does, all inside your user account (no sudo):
 #   1. makes a private Python environment in this folder (.venv)
-#   2. installs the speech library (mlx-audio) into it
+#   2. installs the speech library (mlx-audio) and the window part (pywebview) into it
 #   3. downloads the voice model once (about 1 to 3 GB) so it runs offline after
 #   4. adds a "sauti" terminal command in ~/.local/bin
-#   5. adds "Sauti.app" to ~/Applications so it opens from Spotlight
+#   5. adds "Sauti.app" to ~/Applications: opens in its own window, no browser
 set -euo pipefail
 cd "$(dirname "$0")"
 HERE="$(pwd)"
@@ -39,15 +39,18 @@ fi
 # ---- 2. install the speech library ----
 if [ -x .venv/bin/pip ]; then
   .venv/bin/pip install --quiet --upgrade pip
-  .venv/bin/pip install --quiet "mlx-audio>=0.6.12"
+  .venv/bin/pip install --quiet "mlx-audio>=0.6.12" "pywebview>=5"
 else
-  uv pip install --python .venv/bin/python "mlx-audio>=0.6.12"
+  uv pip install --python .venv/bin/python "mlx-audio>=0.6.12" "pywebview>=5"
 fi
 
 # ---- 3. download the voice model once ----
 echo "Downloading the voice model (one time, about 1 to 3 GB)..."
 .venv/bin/python -c "from mlx_audio.tts.utils import load_model; load_model('$MODEL')" \
   || echo "The model did not download now. It will try again the first time you press Speak."
+
+# ---- stop an older Sauti that is still running in the background ----
+curl -s -m 3 -X POST -H "X-Sauti: 1" -d '{}' http://127.0.0.1:47860/api/quit >/dev/null 2>&1 || true
 
 # ---- 4. terminal command ----
 mkdir -p "$HOME/.local/bin"
@@ -71,20 +74,16 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
   <key>CFBundleIconFile</key><string>Sauti</string>
-  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Sauti records a short sample of your voice so it can speak in it. The recording stays on this Mac.</string>
 </dict></plist>
 EOF
 cat > "$APP/Contents/MacOS/Sauti" <<EOF
 #!/bin/bash
-# Starts Sauti if it is not already running, then opens it in the browser.
-PORT=47860
+# Opens Sauti in its own window. Closing the window quits it.
+mkdir -p "\$HOME/Library/Logs"
 cd "$HERE" || exit 1
-if ! nc -z 127.0.0.1 \$PORT 2>/dev/null; then
-  mkdir -p "\$HOME/Library/Logs"
-  nohup "$HERE/.venv/bin/python" -m sauti.server >> "\$HOME/Library/Logs/Sauti.log" 2>&1 &
-  for _ in \$(seq 1 60); do nc -z 127.0.0.1 \$PORT 2>/dev/null && break; sleep 0.25; done
-fi
-open "http://127.0.0.1:\$PORT"
+exec "$HERE/.venv/bin/python" -m sauti.cli app >> "\$HOME/Library/Logs/Sauti.log" 2>&1
 EOF
 chmod +x "$APP/Contents/MacOS/Sauti"
 

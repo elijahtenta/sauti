@@ -13,16 +13,17 @@ bash ~/sauti/setup.sh
 ```
 
 This makes a private Python environment in this folder, installs the speech
-library, downloads the voice model once, and adds two ways to open it:
+library and the window part, downloads the voice model once, and adds two ways
+to open it:
 
 - **Sauti.app** in `~/Applications` (open it from Spotlight)
 - the **`sauti`** terminal command in `~/.local/bin`
 
 ## Use it
 
-1. Open **Sauti**. It opens a page in your browser at `http://127.0.0.1:47860`.
+1. Open **Sauti**. It opens in its own window. No browser is used.
 2. Under **Your voice**, press **Record**, read the short script, press **Stop**,
-   listen back, then **Save**. Allow the microphone when the browser asks.
+   listen back, then **Save**. Allow the microphone when macOS asks.
 3. Type text under **Say something** and press **Speak** (or Cmd+Enter).
 
 From the terminal:
@@ -76,8 +77,14 @@ Setup turns it into the app's icon.
 - Settings file: `~/Documents/Sauti/settings.json` (model, language, sliders)
 - Log: `~/Library/Logs/Sauti.log`
 
-The app only listens on this Mac (127.0.0.1) and shuts itself down after
-30 minutes unused. The **Quit** button stops it right away.
+Sauti runs in its own window and quits when you close it. Its page is served
+only to that window, on this Mac (127.0.0.1).
+
+To update after a change:
+
+```bash
+cd ~/sauti && git pull && bash setup.sh
+```
 
 ## Other languages
 

@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import engine, store
+from . import engine, recorder, store
 
 PORT = 47860
 WEB_DIR = Path(__file__).parent / "web"
@@ -18,6 +18,9 @@ MAX_UPLOAD = 40 * 1024 * 1024      # a one-minute WAV is far below this
 MAX_TEXT = 20000
 
 _last_used = time.time()
+WINDOW_MODE = False         # True when the page is shown in Sauti's own window
+QUIT_HOOK = None            # set by the window so Quit closes it
+_pending_take = {"wav": None}
 _progress = {"busy": False, "done": 0, "total": 0}
 
 
@@ -61,6 +64,14 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _bytes(self, data: bytes, content_type: str):
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def _body(self) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
         if length > MAX_UPLOAD:
@@ -73,6 +84,8 @@ class Handler(BaseHTTPRequestHandler):
             "outputs": store.list_outputs(),
             "settings": store.load_settings(),
             "progress": _progress,
+            "window": WINDOW_MODE,
+            "recording": recorder.get_recorder().active,
             "folder": str(store.data_dir()),
             "clips_folder": str(store.data_dir() / "outputs"),
             "icloud_ready": store.icloud_dir().is_dir(),
@@ -92,6 +105,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._file(WEB_DIR / "logo.svg", "image/svg+xml")
             elif url.path == "/api/state":
                 self._json(self._state())
+            elif url.path == "/api/record/preview":
+                if not _pending_take["wav"]:
+                    raise ValueError("No take to play yet.")
+                self._bytes(_pending_take["wav"], "audio/wav")
             elif url.path.startswith("/outputs/"):
                 path = store.output_path(url.path.split("/", 2)[2])
                 self._file(path, "audio/mp4" if path.suffix == ".m4a" else "audio/wav")
@@ -115,6 +132,22 @@ class Handler(BaseHTTPRequestHandler):
                 transcript = (query.get("transcript") or [""])[0]
                 store.save_voice(name, self._body(), transcript)
                 self._json(self._state())
+            elif url.path == "/api/record/start":
+                _pending_take["wav"] = None
+                recorder.get_recorder().start()
+                self._json({"recording": True})
+            elif url.path == "/api/record/stop":
+                wav = recorder.get_recorder().stop()
+                _pending_take["wav"] = wav
+                self._json({"recording": False, "seconds": round(store.wav_info(wav)["seconds"], 1)})
+            elif url.path == "/api/voices/from-recording":
+                if not _pending_take["wav"]:
+                    raise ValueError("Record a take first.")
+                name = (query.get("name") or ["Normal"])[0]
+                transcript = (query.get("transcript") or [""])[0]
+                store.save_voice(name, _pending_take["wav"], transcript)
+                _pending_take["wav"] = None
+                self._json(self._state())
             elif url.path == "/api/voices/delete":
                 store.delete_voice(json.loads(self._body())["id"])
                 self._json(self._state())
@@ -132,11 +165,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": True})
             elif url.path == "/api/quit":
                 self._json({"ok": True})
-                threading.Thread(target=self.server.shutdown, daemon=True).start()
+                closer = QUIT_HOOK or self.server.shutdown
+                threading.Thread(target=closer, daemon=True).start()
             else:
                 self._json({"error": "Not found."}, 404)
         except (ValueError, KeyError) as err:
             self._json({"error": str(err) or "Bad request."}, 400)
+        except recorder.RecorderError as err:
+            self._json({"error": str(err)}, 400)
         except RuntimeError as err:
             self._json({"error": str(err)}, 500)
         except Exception as err:      # a model failure should reach the page, not vanish

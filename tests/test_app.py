@@ -2,9 +2,14 @@ import io
 import json
 import math
 import os
+import shutil
+import socket
+import subprocess
 import sys
 import tempfile
 import threading
+import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -26,7 +31,7 @@ os.environ["SAUTI_AFCONVERT"] = str(_fake_converter)
 _icloud = tempfile.TemporaryDirectory()
 os.environ["SAUTI_ICLOUD"] = _icloud.name
 
-from sauti import cli, engine, server, store  # noqa: E402
+from sauti import cli, engine, recorder, server, store  # noqa: E402
 
 
 def make_wav(seconds=6.0, rate=16000):
@@ -151,6 +156,79 @@ class Clips(unittest.TestCase):
         self.assertFalse(out.with_suffix(".wav").exists())
 
 
+class VoiceThread(unittest.TestCase):
+    def test_all_voice_work_runs_on_one_thread(self):
+        store.save_voice("Normal", make_wav())
+        seen = []
+        real = engine.FakeEngine.speak_chunk
+
+        def spy(self, text, ref, settings):
+            seen.append(threading.current_thread().name)
+            return real(self, text, ref, settings)
+
+        engine.FakeEngine.speak_chunk = spy
+        try:
+            callers = [threading.Thread(target=engine.speak, args=(f"Take {i}.", "normal")) for i in range(4)]
+            for t in callers:
+                t.start()
+            for t in callers:
+                t.join()
+        finally:
+            engine.FakeEngine.speak_chunk = real
+        self.assertEqual(set(seen), {"sauti-voice"})
+        self.assertEqual(len(seen), 4)
+
+    def test_errors_come_back_to_the_caller(self):
+        with self.assertRaises(ValueError):
+            engine.speak("Hello", "no-such-voice")
+
+
+class Window(unittest.TestCase):
+    def test_opens_its_own_window_on_the_app_page_and_no_browser(self):
+        from sauti import window
+        calls = {}
+
+        def create_window(title, url, **options):
+            calls["title"], calls["url"], calls["options"] = title, url, options
+            return types.SimpleNamespace(destroy=lambda: None)
+
+        def start():
+            with urllib.request.urlopen(calls["url"]) as page:       # the window can load the app
+                calls["page"] = page.read()
+            with urllib.request.urlopen(calls["url"] + "api/state") as state:
+                calls["window_flag"] = json.loads(state.read())["window"]
+            calls["quit_hook"] = server.QUIT_HOOK
+
+        fake = types.SimpleNamespace(create_window=create_window, start=start,
+                                     settings={"ALLOW_DOWNLOADS": False, "OPEN_EXTERNAL_LINKS_IN_BROWSER": True})
+        sys.modules["webview"] = fake
+        opened = []
+        import webbrowser
+        real_open = webbrowser.open
+        webbrowser.open = lambda *a, **k: opened.append(a)
+        try:
+            self.assertEqual(cli.main(["app"]), 0)
+        finally:
+            webbrowser.open = real_open
+            del sys.modules["webview"]
+            server.WINDOW_MODE = False
+        self.assertEqual(calls["title"], "Sauti")
+        self.assertTrue(calls["url"].startswith("http://127.0.0.1:"))
+        self.assertIn(b"Sauti", calls["page"])
+        self.assertIs(calls["window_flag"], True)
+        self.assertIsNotNone(calls["quit_hook"])
+        self.assertIsNone(server.QUIT_HOOK)
+        self.assertEqual(opened, [])
+        self.assertIs(fake.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"], False)
+
+    def test_says_what_to_run_when_the_window_part_is_missing(self):
+        sys.modules["webview"] = None            # makes "import webview" fail
+        try:
+            self.assertEqual(cli.main(["app"]), 1)
+        finally:
+            del sys.modules["webview"]
+
+
 class App(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -196,6 +274,41 @@ class App(unittest.TestCase):
         status, audio = self.call("/outputs/" + result["saved"]["m4a"])
         self.assertEqual(status, 200)
 
+    def test_record_on_the_mac_then_save_without_a_browser(self):
+        own = {"X-Sauti": "1"}
+        self.assertEqual(self.call("/api/record/start", b"{}", own)[0], 200)
+        self.assertTrue(json.loads(self.call("/api/state")[1])["recording"])
+        status, body = self.call("/api/record/stop", b"{}", own)
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(json.loads(body)["seconds"], 5)
+        status, audio = self.call("/api/record/preview")
+        self.assertEqual((status, audio[:4]), (200, b"RIFF"))
+        status, body = self.call("/api/voices/from-recording?name=Recorded&transcript=hi", b"{}", own)
+        self.assertEqual(status, 200)
+        self.assertIn("recorded", [v["id"] for v in json.loads(body)["voices"]])
+        self.assertEqual(self.call("/api/voices/from-recording?name=Again", b"{}", own)[0], 400)
+
+    def test_a_silent_microphone_gives_a_clear_error(self):
+        own = {"X-Sauti": "1"}
+        fake = recorder.get_recorder()
+        fake.silent = True
+        try:
+            self.call("/api/record/start", b"{}", own)
+            status, body = self.call("/api/record/stop", b"{}", own)
+        finally:
+            fake.silent = False
+        self.assertEqual(status, 400)
+        self.assertIn("Microphone", json.loads(body)["error"])
+
+    def test_stop_without_start_is_refused(self):
+        status, _ = self.call("/api/record/stop", b"{}", {"X-Sauti": "1"})
+        self.assertEqual(status, 400)
+
+    def test_page_has_no_browser_microphone_code(self):
+        body = self.call("/")[1]
+        self.assertNotIn(b"getUserMedia", body)
+        self.assertNotIn(b"MediaRecorder", body)
+
     def test_bad_recording_gives_a_clear_error(self):
         status, body = self.call("/api/voices?name=Bad", b"nope", {"X-Sauti": "1"})
         self.assertEqual(status, 400)
@@ -219,6 +332,33 @@ class App(unittest.TestCase):
         self.assertEqual(settings["expressiveness"], 1.5)
         self.assertIs(settings["phone_copy"], False)
         self.assertNotIn("hack", settings)
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node to run the page's script")
+class PageFlow(unittest.TestCase):
+    """Runs the page's own script through first use: Speak with no voice, record, save, Speak."""
+
+    def test_first_use_from_an_empty_start(self):
+        root = Path(__file__).resolve().parent.parent
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        with tempfile.TemporaryDirectory() as fresh_home:
+            env = dict(os.environ, SAUTI_HOME=fresh_home, SAUTI_FAKE="1", SAUTI_PORT=str(port))
+            app = subprocess.Popen([sys.executable, "-m", "sauti.server"], cwd=root, env=env,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                for _ in range(100):
+                    if server.already_running(port):
+                        break
+                    time.sleep(0.05)
+                check = subprocess.run(["node", str(root / "tests" / "page_check.js"), f"http://127.0.0.1:{port}"],
+                                       capture_output=True, text=True, timeout=60)
+            finally:
+                app.terminate()
+                app.wait(timeout=10)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        self.assertIn("PAGE CHECK PASSED", check.stdout)
 
 
 if __name__ == "__main__":
