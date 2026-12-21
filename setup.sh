@@ -18,17 +18,22 @@ fail() { echo "Setup stopped: $1" >&2; exit 1; }
 [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = "1" ] \
   || fail "this needs a Mac with Apple Silicon (M1 or newer). This Mac has an Intel chip."
 
-# ---- 1. find Python 3.11 or newer ----
+# ---- 1. find Python 3.11 to 3.13: on the PATH first, then the usual places ----
 PY=""
-for candidate in python3.13 python3.12 python3.11 python3; do
+for candidate in python3.13 python3.12 python3.11 python3 \
+    "$HOME"/.local/share/uv/python/cpython-3.1[123]*/bin/python3.1[123] \
+    /opt/homebrew/bin/python3.1[123] /usr/local/bin/python3.1[123] \
+    /Library/Frameworks/Python.framework/Versions/3.1[123]/bin/python3; do
   if command -v "$candidate" >/dev/null 2>&1 \
      && "$candidate" -c 'import sys; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 13) else 1)' 2>/dev/null; then
     PY="$(command -v "$candidate")"; break
   fi
 done
-if [ -z "$PY" ] && command -v uv >/dev/null 2>&1; then
+UV="$(command -v uv || true)"
+[ -z "$UV" ] && [ -x "$HOME/.local/bin/uv" ] && UV="$HOME/.local/bin/uv"
+if [ -z "$PY" ] && [ -n "$UV" ]; then
   echo "Making the environment with uv (Python 3.12)..."
-  uv venv --python 3.12 .venv
+  "$UV" venv --python 3.12 .venv
 elif [ -z "$PY" ]; then
   fail "Python 3.11, 3.12 or 3.13 is needed. Install one (for example: brew install python@3.12) and run 'bash setup.sh' again."
 else
@@ -41,7 +46,7 @@ if [ -x .venv/bin/pip ]; then
   .venv/bin/pip install --quiet --upgrade pip
   .venv/bin/pip install --quiet "mlx-audio>=0.6.12" "pywebview>=5"
 else
-  uv pip install --python .venv/bin/python "mlx-audio>=0.6.12" "pywebview>=5"
+  "$UV" pip install --python .venv/bin/python "mlx-audio>=0.6.12" "pywebview>=5"
 fi
 
 # ---- 3. download the voice model once ----
